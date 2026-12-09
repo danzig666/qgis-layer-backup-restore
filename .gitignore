@@ -1,0 +1,5 @@
+original_qgis3/
+icon_source/
+dist/
+__pycache__/
+*.pyc

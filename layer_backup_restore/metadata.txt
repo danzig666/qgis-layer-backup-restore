@@ -1,0 +1,26 @@
+[general]
+name=Layer Backup & Restore
+qgisMinimumVersion=3.32
+qgisMaximumVersion=4.99
+supportsQt6=True
+description=Back up a file based layer to a timestamped zip, restore any backup from the layer's right-click menu (re-pointing every layer that uses the same data), and revert to the original data in one click.
+version=1.0.0
+author=Abel Koszeghy
+email=t4terv@gmail.com
+
+about=Right-click a file based layer (Shapefile, GeoPackage, GeoTIFF, CSV, ...) in the Layers panel:
+    - "Backup Layer Data (zip)" zips all files belonging to the data file next to it, named <name>_YYYYMMDDTHHMMSS.zip.
+    - "Restore Backup" lists the backups (newest first). Choosing one extracts it to <folder>/restored/<name>_<timestamp>/ and switches the layer (and, if you choose, every other layer in the project using the same data file) to it, keeping style, labels and position in the layer tree. The original files are never overwritten.
+    - "Revert to Original Data" switches the layers back to the original data source.
+    The toolbar button backs up the active layer. Works in QGIS 3.32+ and QGIS 4 (Qt6).
+    This is a full rewrite inspired by the "Backup layer" plugin by Josef Källgården.
+
+tracker=https://github.com/danzig666/qgis-layer-backup-restore/issues
+repository=https://github.com/danzig666/qgis-layer-backup-restore
+homepage=https://github.com/danzig666/qgis-layer-backup-restore
+tags=backup, restore, zip, layer, data source, shapefile, geopackage, versioning
+category=Plugins
+icon=icon.png
+experimental=False
+deprecated=False
+changelog=1.0.0 First release: Qt6/QGIS 4 support, restore from right-click menu, revert to original data.
