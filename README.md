@@ -23,6 +23,8 @@ Right-click a file based layer (Shapefile, GeoPackage, GeoTIFF, CSV, …) in the
 - Backing up a layer that currently shows a restored copy saves the zip next to the **original** file, so it appears in *Restore Backup* with the others.
 - Backups made by the older *Backup layer* plugin (`<name>YYYYMMDDTHHMM.zip`) are listed too.
 
+The entries are registered with QGIS's custom layer action API, so they also appear when another plugin (for example *LayerColorPlugin*) builds the Layers panel menu itself.
+
 The toolbar button and the *Plugins ▸ Layer Backup & Restore* menu do the same for the active layer.
 
 ## Installation

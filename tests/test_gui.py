@@ -5,7 +5,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from qgis.core import QgsApplication, QgsProject, QgsVectorLayer, QgsLayerTreeModel, Qgis
 app = QgsApplication([], True); app.initQgis()
 from qgis.gui import QgsLayerTreeView, QgsMapCanvas, QgsMessageBar
-from qgis.PyQt.QtWidgets import QMenu, QMainWindow, QToolBar
+from qgis.PyQt.QtWidgets import QMainWindow
 from qgis.PyQt.QtCore import QTimer
 import layer_backup_restore as pkg
 from layer_backup_restore import core, dialogs
@@ -14,7 +14,7 @@ d = tempfile.mkdtemp()
 shp = os.path.join(d, "a.csv"); open(shp, "w").write("id,x,y\n1,1,1\n")
 P = QgsProject.instance()
 l1 = QgsVectorLayer(shp, "l1", "ogr"); l2 = QgsVectorLayer(shp, "l2", "ogr"); P.addMapLayers([l1, l2])
-grp = P.layerTreeRoot().addGroup("G");
+mem = QgsVectorLayer("Point?crs=EPSG:4326", "mem", "memory"); P.addMapLayer(mem)
 
 class Iface:
     def __init__(s):
@@ -28,6 +28,11 @@ class Iface:
     def addPluginToMenu(s, n, a): pass
     def removePluginMenu(s, n, a): pass
     def mapCanvas(s): return s.canvas
+    custom = []
+    def addCustomActionForLayerType(s, a, menu, t, all_layers):
+        assert isinstance(t, Qgis.LayerType) and all_layers
+        if a not in s.custom: s.custom.append(a)
+    def removeCustomActionForLayerType(s, a): s.custom.remove(a); return True
     def messageBar(s):
         it = s
         class B:
@@ -37,11 +42,16 @@ class Iface:
 iface = Iface()
 plg = pkg.classFactory(iface); plg.initGui()
 plg.backup(l1); print(iface.msgs[-1]); assert iface.msgs[-1][0] == Qgis.MessageLevel.Success
-iface.view.setCurrentLayer(l1)
-m = QMenu(); iface.view.contextMenuAboutToShow.emit(m)
 def texts(menu): return [a.text() for a in menu.actions()]
-print("menu:", texts(m))
-sub = [a.menu() for a in m.actions() if a.menu()][0]; print("restore sub:", texts(sub))
+def ctx(layer):
+    """Visible plugin entries QGIS would add to `layer`'s right-click menu."""
+    iface.view.setCurrentLayer(layer)
+    return [a.text() for a in iface.custom if a.isVisible()]
+def restore_sub():
+    plg.ctx_restore_menu.aboutToShow.emit(); return plg.ctx_restore_menu
+print("memory layer:", ctx(mem)); assert ctx(mem) == []
+print("menu:", ctx(l1)); assert ctx(l1) == ["Backup Layer Data (zip)", "Restore Backup"]
+print("restore sub:", texts(restore_sub()))
 zip_path = core.list_backups(shp)[0][1]
 
 # Auto-accept the chooser dialog (2 layers share the file)
@@ -52,9 +62,10 @@ def accept_dialog():
 QTimer.singleShot(300, accept_dialog)
 plg.restore(l1, zip_path); print(iface.msgs[-1])
 assert core.is_restored(l1) and core.is_restored(l2)
-m2 = QMenu(); iface.view.contextMenuAboutToShow.emit(m2); print("menu after restore:", texts(m2))
-sub2 = [a.menu() for a in m2.actions() if a.menu()][0]; print("checked:", [(a.text(), a.isChecked()) for a in sub2.actions()])
+print("menu after restore:", ctx(l1)); assert ctx(l1)[2].startswith("Revert to Original Data")
+print("checked:", [(a.text(), a.isChecked()) for a in restore_sub().actions()])
 QTimer.singleShot(300, accept_dialog)
 plg.revert(l1); print(iface.msgs[-1]); assert not core.is_restored(l1) and not core.is_restored(l2)
-plg.unload()
+assert len(ctx(l1)) == 2
+plg.unload(); assert iface.custom == []
 print("GUI OK", Qgis.version())

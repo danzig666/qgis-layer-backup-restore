@@ -4,7 +4,7 @@ qgisMinimumVersion=3.32
 qgisMaximumVersion=4.99
 supportsQt6=True
 description=Back up a file based layer to a timestamped zip, restore any backup from the layer's right-click menu (re-pointing every layer that uses the same data), and revert to the original data in one click.
-version=1.0.0
+version=1.0.1
 author=Abel Koszeghy
 email=t4terv@gmail.com
 
@@ -23,4 +23,5 @@ category=Plugins
 icon=icon.png
 experimental=False
 deprecated=False
-changelog=1.0.0 First release: Qt6/QGIS 4 support, restore from right-click menu, revert to original data.
+changelog=1.0.1 Right-click entries now also appear when another plugin (e.g. LayerColorPlugin) builds the Layers panel menu itself.
+    1.0.0 First release: Qt6/QGIS 4 support, restore from right-click menu, revert to original data.

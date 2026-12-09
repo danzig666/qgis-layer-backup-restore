@@ -1,6 +1,6 @@
 # Layer Backup & Restore (QGIS 3.32+ / QGIS 4)
 
-Requires QGIS 3.32 or newer (uses the Layers panel context-menu hook added in 3.32); works with Qt5 and Qt6 builds.
+Requires QGIS 3.32 or newer; works with Qt5 and Qt6 builds. The right-click entries are registered with QGIS's custom layer action API, so they also show up when another plugin replaces the Layers panel menu.
 
 Author: Abel Koszeghy
 

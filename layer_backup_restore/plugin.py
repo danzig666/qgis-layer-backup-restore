@@ -50,19 +50,42 @@ class LayerBackupRestore:
         self.iface.addPluginToMenu(MENU_NAME, self.revert_action)
         self.actions.append(self.revert_action)
 
-        self.iface.layerTreeView().contextMenuAboutToShow.connect(self._on_layer_menu)
+        # Layers panel right-click entries. They are registered with QGIS's own
+        # custom-action API (not by editing the menu when it is shown), so they
+        # also appear when another plugin builds the layer tree menu itself.
+        self.ctx_backup = QAction(icon, "Backup Layer Data (zip)", mw)
+        self.ctx_backup.triggered.connect(lambda: self.backup(self._ctx_layer()))
+        self.ctx_restore_menu = QMenu("Restore Backup", mw)
+        self.ctx_restore_menu.setIcon(icon)
+        self.ctx_restore_menu.aboutToShow.connect(
+            lambda: self._fill_restore_menu(self.ctx_restore_menu, self._ctx_layer()))
+        self.ctx_restore = self.ctx_restore_menu.menuAction()
+        self.ctx_revert = QAction("Revert to Original Data", mw)
+        self.ctx_revert.triggered.connect(lambda: self.revert(self._ctx_layer()))
+        self.ctx_actions = [self.ctx_backup, self.ctx_restore, self.ctx_revert]
+        for action in self.ctx_actions:
+            for layer_type in (Qgis.LayerType.Vector, Qgis.LayerType.Raster):
+                self.iface.addCustomActionForLayerType(action, "", layer_type, True)
+
+        view = self.iface.layerTreeView()
+        view.currentLayerChanged.connect(self._update_ctx_actions)
+        self._update_ctx_actions(view.currentLayer())
 
     def unload(self):
         try:
-            self.iface.layerTreeView().contextMenuAboutToShow.disconnect(self._on_layer_menu)
+            self.iface.layerTreeView().currentLayerChanged.disconnect(self._update_ctx_actions)
         except (TypeError, RuntimeError):
             pass
+        for action in getattr(self, "ctx_actions", []):
+            self.iface.removeCustomActionForLayerType(action)
         for action in self.actions:
             self.iface.removePluginMenu(MENU_NAME, action)
         self.iface.removeToolBarIcon(self.backup_action)
-        if self.restore_menu is not None:
-            self.restore_menu.deleteLater()
+        for menu in (self.restore_menu, getattr(self, "ctx_restore_menu", None)):
+            if menu is not None:
+                menu.deleteLater()
         self.actions = []
+        self.ctx_actions = []
 
     # ------------------------------------------------------------ helpers
     def _msg(self, text, level=Qgis.MessageLevel.Info, duration=6):
@@ -76,30 +99,23 @@ class LayerBackupRestore:
         return stamp.strftime("%Y-%m-%d %H:%M:%S")
 
     # ------------------------------------------------- layer context menu
-    def _on_layer_menu(self, menu):
-        view = self.iface.layerTreeView()
-        layer = view.currentLayer()
-        if layer is None or len(view.selectedLayers()) > 1:
-            return
-        is_file = core.layer_file_path(layer) is not None
+    def _ctx_layer(self):
+        return self.iface.layerTreeView().currentLayer()
+
+    def _update_ctx_actions(self, layer=None):
+        """Show only the right-click entries that make sense for `layer`.
+        QGIS adds these same QAction objects to every layer menu, so hiding an
+        action hides it in the menu."""
+        if layer is None:
+            layer = self._ctx_layer()
+        is_file = layer is not None and core.layer_file_path(layer) is not None
         restored = core.is_restored(layer)
-        if not (is_file or restored):
-            return
-
-        icon = QIcon(os.path.join(self.plugin_dir, "icon.png"))
-        menu.addSeparator()
-        if is_file:
-            a = menu.addAction(icon, "Backup Layer Data (zip)")
-            a.triggered.connect(lambda checked=False, l=layer: self.backup(l))
-
-        sub = menu.addMenu(icon, "Restore Backup")
-        self._fill_restore_menu(sub, layer)
-
-        if restored:
-            stamp = layer.customProperty(core.PROP_RESTORED_STAMP) or ""
-            a = menu.addAction("Revert to Original Data" + (
-                "  (now showing backup {})".format(stamp.replace("T", " ")) if stamp else ""))
-            a.triggered.connect(lambda checked=False, l=layer: self.revert(l))
+        self.ctx_backup.setVisible(is_file)
+        self.ctx_restore.setVisible(is_file or restored)
+        self.ctx_revert.setVisible(restored)
+        stamp = (layer.customProperty(core.PROP_RESTORED_STAMP) or "") if restored else ""
+        self.ctx_revert.setText("Revert to Original Data" + (
+            "  (now showing backup {})".format(stamp.replace("T", " ")) if stamp else ""))
 
     def _fill_restore_menu(self, menu, layer):
         menu.clear()
@@ -148,6 +164,9 @@ class LayerBackupRestore:
             self.backup(layer)
 
     def backup(self, layer):
+        if layer is None:
+            self._error("Select a layer first.")
+            return
         if isinstance(layer, QgsVectorLayer) and layer.isEditable() and layer.isModified():
             reply = QMessageBox.warning(
                 self.iface.mainWindow(), "Unsaved edits",
@@ -162,6 +181,7 @@ class LayerBackupRestore:
             self._error(str(e))
             return
         self._msg("Backup created: {}".format(zip_path), Qgis.MessageLevel.Success)
+        self._update_ctx_actions()
 
     def restore_browse(self, layer):
         base = core.base_file_path(layer)
@@ -193,6 +213,7 @@ class LayerBackupRestore:
             self._error(str(e))
             return
         self.iface.mapCanvas().refreshAllLayers()
+        self._update_ctx_actions()
         if failed:
             self._error("Restored to {}, but these layers are invalid now: {}".format(
                 new_main, ", ".join(failed)))
@@ -222,6 +243,7 @@ class LayerBackupRestore:
             self._error(str(e))
             return
         self.iface.mapCanvas().refreshAllLayers()
+        self._update_ctx_actions()
         if failed:
             self._error("Reverted, but these layers are invalid now: {}".format(", ".join(failed)))
         else:
