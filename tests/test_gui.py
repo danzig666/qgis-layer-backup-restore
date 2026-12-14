@@ -67,5 +67,53 @@ print("checked:", [(a.text(), a.isChecked()) for a in restore_sub().actions()])
 QTimer.singleShot(300, accept_dialog)
 plg.revert(l1); print(iface.msgs[-1]); assert not core.is_restored(l1) and not core.is_restored(l2)
 assert len(ctx(l1)) == 2
+
+# Same-name extra file: the extras dialog appears; tick a.pdf and accept
+import zipfile
+from qgis.PyQt.QtWidgets import QApplication, QMessageBox
+from qgis.PyQt.QtCore import Qt
+open(os.path.join(d, "a.pdf"), "w").write("pdf")
+seen = {}
+def tick_extra():
+    for w in app.topLevelWidgets():
+        if isinstance(w, dialogs.FileChooserDialog) and w.isVisible():
+            seen["extras"] = [w.list.item(i).text() for i in range(w.list.count())]
+            w.list.item(0).setCheckState(Qt.CheckState.Checked); w.accept()
+QTimer.singleShot(300, tick_extra)
+plg.backup(l1)
+print("extras dialog:", seen.get("extras"), iface.msgs[-1])
+assert seen.get("extras") == ["a.pdf"] and iface.msgs[-1][0] == Qgis.MessageLevel.Success
+with zipfile.ZipFile(iface.msgs[-1][1].split(": ", 1)[1]) as zf:
+    assert "a.pdf" in zf.namelist()
+
+# Cancelling the extras dialog cancels the backup
+n_before = len(core.list_backups(shp))
+def cancel_extra():
+    for w in app.topLevelWidgets():
+        if isinstance(w, dialogs.FileChooserDialog) and w.isVisible():
+            w.reject()
+QTimer.singleShot(300, cancel_extra)
+plg.backup(l1); assert len(core.list_backups(shp)) == n_before
+
+# Failed revert: original moved aside -> problem report box, layer stays restored
+QTimer.singleShot(300, accept_dialog)
+plg.restore(l1, zip_path)
+os.rename(shp, shp + ".aside")
+def close_box():
+    w = QApplication.activeModalWidget()
+    for w2 in [w] + app.topLevelWidgets():
+        if isinstance(w2, QMessageBox) and w2.isVisible():
+            seen["box"] = w2.text(); w2.accept(); return
+    QTimer.singleShot(200, close_box)
+QTimer.singleShot(300, accept_dialog)
+QTimer.singleShot(600, close_box)
+plg.revert(l1)
+print("problem box:", seen.get("box"))
+assert seen.get("box") and "left unchanged" in seen["box"] and "l1" in seen["box"]
+assert core.is_restored(l1) and l1.isValid()
+os.rename(shp + ".aside", shp)
+QTimer.singleShot(300, accept_dialog)
+plg.revert(l1); assert not core.is_restored(l1) and not core.is_restored(l2)
+
 plg.unload(); assert iface.custom == []
 print("GUI OK", Qgis.version())

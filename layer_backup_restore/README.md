@@ -8,7 +8,7 @@ Right-click a file based layer in the Layers panel:
 
 | Entry | What it does |
 |---|---|
-| **Backup Layer Data (zip)** | Zips every file of the layer's data file (`roads.shp/.dbf/.shx/.prj/...`, `x.gpkg` + `-wal/-shm`, `x.tif.aux.xml`, ...) into `<name>_YYYYMMDDTHHMMSS.zip` next to it. |
+| **Backup Layer Data (zip)** | Zips the data file and its own sidecar files, chosen by format, into `<file name>_YYYYMMDDTHHMMSS.zip` next to it (e.g. `roads.shp_20261214T120000.zip`). Same-name files that are not part of the dataset are offered in a dialog, unticked. GeoPackage/SQLite files are zipped from a consistent snapshot. |
 | **Restore Backup ▸** | Lists the backups (newest first, the one shown now is ticked) plus *Browse for a backup zip…*. The zip is extracted to `<folder>/restored/<name>_<timestamp>/` and the layer is switched to it. If other layers in the project use the same data file (e.g. several layers of one GeoPackage, or duplicated layers) you are asked which ones to switch. Style, labels, joins and tree position are kept. Original files are never overwritten. |
 | **Revert to Original Data** | Only shown on layers that show a restored backup. Switches them (again asking if there are several) back to the original source. Restored copies stay on disk. |
 

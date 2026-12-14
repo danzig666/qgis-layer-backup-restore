@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 """Layer Backup & Restore - dialogs (Qt5 and Qt6 compatible via qgis.PyQt)."""
+import os
+
 from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtWidgets import (
     QDialog,
@@ -87,3 +89,47 @@ def choose_layers(layers, title, message, parent=None):
     if dlg.exec() != QDialog.DialogCode.Accepted:
         return []
     return dlg.selected_layers()
+
+
+class FileChooserDialog(QDialog):
+    """Checkable list of files; none ticked by default."""
+
+    def __init__(self, paths, title, message, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setMinimumWidth(480)
+        self._paths = paths
+        lay = QVBoxLayout(self)
+        lbl = QLabel(message)
+        lbl.setWordWrap(True)
+        lay.addWidget(lbl)
+        self.list = QListWidget()
+        for p in paths:
+            item = QListWidgetItem(os.path.basename(p))
+            item.setToolTip(p)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Unchecked)
+            self.list.addItem(item)
+        lay.addWidget(self.list)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+    def selected_paths(self):
+        return [self._paths[i] for i in range(self.list.count())
+                if self.list.item(i).checkState() == Qt.CheckState.Checked]
+
+
+def choose_extra_files(paths, parent=None):
+    """Ask which same-name, non-dataset files to add to a backup.
+    Returns the chosen paths ([] = none), or None if the user cancelled."""
+    if not paths:
+        return []
+    dlg = FileChooserDialog(
+        paths, "Other files with the same name",
+        "These files share the layer's file name but are not part of its data, "
+        "so they are not backed up. Tick any you want to include anyway:", parent)
+    if dlg.exec() != QDialog.DialogCode.Accepted:
+        return None
+    return dlg.selected_paths()

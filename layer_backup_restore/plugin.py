@@ -11,7 +11,7 @@ from qgis.PyQt.QtWidgets import QAction, QFileDialog, QMenu, QMessageBox
 from qgis.core import Qgis, QgsVectorLayer
 
 from . import core
-from .dialogs import choose_layers
+from .dialogs import choose_extra_files, choose_layers
 
 MENU_NAME = "&Layer Backup && Restore"
 TITLE = "Layer Backup & Restore"
@@ -175,8 +175,12 @@ class LayerBackupRestore:
                 QMessageBox.StandardButton.No)
             if reply != QMessageBox.StandardButton.Yes:
                 return
+        main = core.layer_file_path(layer)
+        extras = choose_extra_files(core.backup_candidates(main)[1], self.iface.mainWindow()) if main else []
+        if extras is None:
+            return
         try:
-            zip_path = core.create_backup(layer)
+            zip_path = core.create_backup(layer, extras)
         except core.BackupError as e:
             self._error(str(e))
             return
@@ -208,18 +212,17 @@ class LayerBackupRestore:
         if not chosen:
             return
         try:
-            new_main, stamp, failed = core.restore_layers(chosen, zip_path, base)
+            new_main, stamp, problems = core.restore_layers(chosen, zip_path, base)
         except core.BackupError as e:
             self._error(str(e))
             return
         self.iface.mapCanvas().refreshAllLayers()
         self._update_ctx_actions()
-        if failed:
-            self._error("Restored to {}, but these layers are invalid now: {}".format(
-                new_main, ", ".join(failed)))
-        else:
+        done = len(chosen) - len(problems)
+        if done:
             self._msg("{} layer(s) now show the backup from {} ({})".format(
-                len(chosen), self._fmt(stamp), os.path.dirname(new_main)), Qgis.MessageLevel.Success)
+                done, self._fmt(stamp), os.path.dirname(new_main)), Qgis.MessageLevel.Success)
+        self._report_problems(problems, "switched to the backup")
 
     def revert(self, layer):
         if layer is None or not core.is_restored(layer):
@@ -238,14 +241,30 @@ class LayerBackupRestore:
         if not chosen:
             return
         try:
-            failed = core.revert_layers(chosen)
+            problems = core.revert_layers(chosen)
         except core.BackupError as e:
             self._error(str(e))
             return
         self.iface.mapCanvas().refreshAllLayers()
         self._update_ctx_actions()
-        if failed:
-            self._error("Reverted, but these layers are invalid now: {}".format(", ".join(failed)))
-        else:
+        done = len(chosen) - len(problems)
+        if done:
             self._msg("{} layer(s) reverted to the original data. The restored copies "
-                      "were kept on disk.".format(len(chosen)), Qgis.MessageLevel.Success)
+                      "were kept on disk.".format(done), Qgis.MessageLevel.Success)
+        self._report_problems(problems, "reverted")
+
+    def _report_problems(self, problems, verb):
+        """Explain layers that could not be switched. Wording per outcome:
+        skipped / rolled back = layer unchanged; rollback failed = broken."""
+        if not problems:
+            return
+        what = {
+            core.SKIPPED: "left unchanged",
+            core.ROLLED_BACK: "switch failed, previous source put back",
+            core.ROLLBACK_FAILED: "switch failed AND the previous source could not be put back",
+        }
+        lines = ["- {} ({}): {}".format(p.layer.name(), what.get(p.status, p.status), p.reason)
+                 for p in problems]
+        self._error("{} layer(s) could not be {}. See the details window.".format(len(problems), verb))
+        QMessageBox.warning(self.iface.mainWindow(), TITLE,
+                            "These layers could not be {}:\n\n{}".format(verb, "\n".join(lines)))
