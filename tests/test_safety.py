@@ -343,5 +343,105 @@ check("Could not extract" in message, "damaged zip reported")
 check(os.listdir(os.path.join(d, "restored")) == [], "no partly extracted folder left")
 check(M.isValid() and not core.is_restored(M), "layer untouched")
 
+# ----------------------------------------------------------------------------
+print("11. revert after the project folder was moved or copied")
+d = fresh_dir("project")
+gp = os.path.join(d, "data", "m.gpkg")
+os.makedirs(os.path.dirname(gp))
+write(gp, "GPKG", "m", 2)
+write(gp, "GPKG", "n", 3)
+csv = os.path.join(d, "data", "t.csv")
+with open(csv, "w") as f:
+    f.write("id,x,y\n1,1,1\n2,2,2\n")
+P.clear()
+G = add(QgsVectorLayer(gp + "|layername=n", "G", "ogr"))
+G.setSubsetString('"id" > 0')
+T = add(QgsVectorLayer("file:///" + csv.replace("\\", "/").lstrip("/") + "?delimiter=,&xField=x&yField=y&crs=EPSG:4326",
+                       "T", "delimitedtext"))
+P.setFileName(os.path.join(d, "p.qgz"))
+zips = {"G": core.create_backup(G), "T": core.create_backup(T)}
+check(core.restore_layers([G], zips["G"], gp)[2] == [] and core.restore_layers([T], zips["T"], csv)[2] == [], "restored")
+check(P.write(), "project saved")
+P.clear()
+G = T = None
+
+
+def reopen(folder):
+    P.clear()
+    check(P.read(os.path.join(folder, "p.qgz")), "project opened in " + os.path.basename(folder))
+    return P.mapLayersByName("G")[0], P.mapLayersByName("T")[0]
+
+
+copy = os.path.join(ROOT, "copied")
+shutil.copytree(d, copy)
+G, T = reopen(copy)                                    # the old original still exists
+check(core.revert_layers([G, T]) == [], "both reverted in the copied folder")
+for lyr, name, count in ((G, "m.gpkg", 2), (T, "t.csv", 2)):
+    check(core.norm_path(core.layer_file_path(lyr)) == core.norm_path(os.path.join(copy, "data", name))
+          and lyr.featureCount() == count, name + " of the copy, not of the old folder")
+P.clear()
+G = T = None
+moved = os.path.join(ROOT, "moved")
+shutil.move(d, moved)
+G, T = reopen(moved)
+check(core.is_restored(G) and G.isValid(), "layer still shows the restored copy")
+check(core.norm_path(core.base_file_path(G)) == core.norm_path(os.path.join(moved, "data", "m.gpkg")), "original found")
+check(core.norm_path(core.restored_zip(G)) == core.norm_path(os.path.join(moved, "data", os.path.basename(zips["G"]))),
+      "the backup shown now is recognized in the new folder")
+check(core.layers_sharing_base(core.base_file_path(G)) == [G], "layers sharing the file found")
+check(core.revert_layers([G, T]) == [], "both reverted in the moved folder")
+check(G.featureCount() == 2 and "layername=n" in G.source() and G.subsetString() == '"id" > 0', "same table and filter")
+check(T.featureCount() == 2 and "restored" not in T.source() and not core.is_restored(T), "text layer reverted")
+P.clear()
+G = T = None
+
+# ----------------------------------------------------------------------------
+print("12. a filter changed on the restored copy is kept by revert")
+d = fresh_dir("filter")
+gp = os.path.join(d, "f.gpkg")
+write(gp, "GPKG", "f", 5)
+F = add(QgsVectorLayer(gp + "|layername=f", "F", "ogr"))
+F.setSubsetString('"id" > 0')
+zf_ = core.create_backup(F)
+for new_filter, count in (('"id" > 2', 2), ("", 5)):
+    core.restore_layers([F], zf_, gp)
+    F.setSubsetString(new_filter)
+    check(core.revert_layers([F]) == [] and F.subsetString() == new_filter and F.featureCount() == count,
+          "filter after revert: %r" % new_filter)
+core.restore_layers([F], zf_, gp)
+restored = core.layer_file_path(F)
+con = sqlite3.connect(restored)
+con.execute("ALTER TABLE f ADD COLUMN extra INTEGER")
+con.commit()
+con.close()
+F.reload()
+check(F.setSubsetString('"extra" IS NULL'), "filter on a field the original does not have")
+probs = core.revert_layers([F])
+check(len(probs) == 1 and probs[0].status == core.ROLLED_BACK and "filter" in probs[0].reason, "reported: %s" % probs[0].reason)
+check(F.isValid() and core.is_restored(F) and core.layer_file_path(F) == restored and F.subsetString() == '"extra" IS NULL',
+      "layer stays on the restored copy with its filter")
+F.setSubsetString("")
+check(core.revert_layers([F]) == [] and F.featureCount() == 5, "revert works without that filter")
+F.setSubsetString('"id" > 1')
+core.restore_layers([F], zf_, gp)
+core.set_layer_source(F, os.path.join(d, "deleted", "f.gpkg") + "|layername=f", "ogr")
+check(not F.isValid() and core.revert_layers([F]) == [] and F.subsetString() == '"id" > 1',
+      "a layer whose restored copy is gone gets its original filter back")
+
+# ----------------------------------------------------------------------------
+print("13. unsaved edits of every layer in the same file are found")
+write(gp, "GPKG", "g", 2)
+F2 = add(QgsVectorLayer(gp + "|layername=g", "F2", "ogr"))
+other = add(QgsVectorLayer("Point?crs=EPSG:4326&field=id:integer", "mem", "memory"))
+check(core.unsaved_layers(F) == [], "none at first")
+for lyr in (F2, other):
+    lyr.startEditing()
+check(core.unsaved_layers(F) == [], "edit mode alone is not an unsaved edit")
+for lyr in (F2, other):
+    lyr.addFeature(QgsFeature(lyr.fields()))
+check(core.unsaved_layers(F) == [F2] and core.unsaved_layers(other) == [], "the other table is reported")
+F2.rollBack()
+other.rollBack()
+
 print("ALL SAFETY OK", ROOT)
 app.exitQgis()

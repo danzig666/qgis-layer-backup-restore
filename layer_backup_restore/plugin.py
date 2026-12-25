@@ -8,7 +8,7 @@ import os
 
 from qgis.PyQt.QtGui import QIcon
 from qgis.PyQt.QtWidgets import QAction, QFileDialog, QMenu, QMessageBox
-from qgis.core import Qgis, QgsVectorLayer
+from qgis.core import Qgis
 
 from . import core
 from .dialogs import choose_extra_files, choose_layers
@@ -126,7 +126,7 @@ class LayerBackupRestore:
         if not base:
             menu.addAction("Not a file based layer").setEnabled(False)
             return
-        current = layer.customProperty(core.PROP_RESTORED_ZIP)
+        current = core.restored_zip(layer)
         backups = core.list_backups(base)
         if not backups:
             menu.addAction("No backups found next to {}".format(os.path.basename(base))).setEnabled(False)
@@ -167,10 +167,16 @@ class LayerBackupRestore:
         if layer is None:
             self._error("Select a layer first.")
             return
-        if isinstance(layer, QgsVectorLayer) and layer.isEditable() and layer.isModified():
+        unsaved = core.unsaved_layers(layer)
+        if unsaved:
+            if unsaved == [layer]:
+                text = "'{}' has unsaved edits. ".format(layer.name())
+            else:
+                text = "These layers use the same data file and have unsaved edits:\n\n  {}\n\n".format(
+                    "\n  ".join(l.name() for l in unsaved))
             reply = QMessageBox.warning(
                 self.iface.mainWindow(), "Unsaved edits",
-                "'{}' has unsaved edits. They will NOT be in the backup.\n\nBack up anyway?".format(layer.name()),
+                text + "They will NOT be in the backup.\n\nBack up anyway?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No)
             if reply != QMessageBox.StandardButton.Yes:

@@ -17,8 +17,8 @@ Right-click a file based layer (Shapefile, GeoPackage, GeoTIFF, CSV, …) in the
 | **Revert to Original Data** | Shown only on layers that currently show a restored backup. Switches them back to the original data source. Restored copies stay on disk. |
 
 - **Shared data sources:** if other layers in the project use the same data file (several layers of one GeoPackage, duplicated layers, …), you get a ticked list to choose which ones to switch, both when restoring and when reverting.
-- **Nothing is lost:** style, labels, filters (subset strings), joins and the position in the layer tree are kept. The original files are never overwritten.
-- **Survives reopening:** the original data source is stored in the layer's custom properties, so *Revert* still works after saving and reopening the project.
+- **Nothing is lost:** style, labels, filters (subset strings, also if changed while the backup is shown), joins and the position in the layer tree are kept. The original files are never overwritten.
+- **Survives reopening:** the original data source is stored in the layer's custom properties, so *Revert* still works after saving and reopening the project, also when the project folder was moved or copied together with its data.
 - **Safe:** restoring and reverting are refused while an affected layer is in edit mode. A layer is only switched if its new source can be opened (missing file, locked file, missing GeoPackage table…); otherwise it keeps its current source and stays revertible. If a switch still fails, the previous source is put back. A dialog lists every layer that was not switched and why.
 - Backing up a layer that currently shows a restored copy saves the zip next to the **original** file, so it appears in *Restore Backup* with the others.
 - Backups with older names (`<name>_<stamp>.zip` from 1.0.x, `<name>YYYYMMDDTHHMM.zip` from the older *Backup layer* plugin) are listed too, if they contain this data file.

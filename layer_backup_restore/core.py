@@ -82,12 +82,60 @@ def layer_file_path(layer):
     return file_path_of(layer.providerType(), layer.source())
 
 
+def _stored_path(source, provider):
+    parts = decode_source(provider, source)
+    return parts.get("path") or parts.get("dbname") or ""
+
+
+def moved_folder(layer):
+    """(old folder, new folder) of the original data if the project folder was
+    moved or copied after the restore, else None. The original source is stored
+    with an absolute path, but the restored copy, whose path QGIS keeps up to
+    date, is always in <folder of the original>/restored/<name>_<stamp>/."""
+    old_path = _stored_path(layer.customProperty(PROP_ORIG_SOURCE) or "",
+                            layer.customProperty(PROP_ORIG_PROVIDER) or layer.providerType())
+    current = _stored_path(layer.source(), layer.providerType())
+    if not old_path or not current:
+        return None
+    # the stored path may come from another operating system
+    old_folder, _, name = old_path.replace("\\", "/").rpartition("/")
+    restored_dir, copy_dir = os.path.split(os.path.dirname(current))
+    if (os.path.basename(restored_dir).lower() != RESTORED_DIR
+            or not copy_dir.lower().startswith(os.path.splitext(name)[0].lower() + "_")):
+        return None
+    folder = os.path.dirname(restored_dir)
+    if norm_path(folder) == norm_path(old_folder) or not os.path.isfile(os.path.join(folder, name)):
+        return None
+    return old_folder, folder
+
+
 def original_source(layer):
     """(source, provider) the layer had before any restore by this plugin."""
     src = layer.customProperty(PROP_ORIG_SOURCE)
-    if src:
-        return src, layer.customProperty(PROP_ORIG_PROVIDER) or layer.providerType()
-    return layer.source(), layer.providerType()
+    if not src:
+        return layer.source(), layer.providerType()
+    prov = layer.customProperty(PROP_ORIG_PROVIDER) or layer.providerType()
+    moved = moved_folder(layer)
+    if moved:
+        old_path = _stored_path(src, prov)
+        name = old_path.replace("\\", "/").rpartition("/")[2]
+        sep = "\\" if "\\" in moved[1] else "/"
+        try:
+            src = replace_path_in_source(prov, src, old_path, moved[1] + sep + name)
+        except BackupError:
+            pass
+    return src, prov
+
+
+def restored_zip(layer):
+    """The backup the layer shows now (in its new place if the folder was moved)."""
+    path = layer.customProperty(PROP_RESTORED_ZIP)
+    moved = moved_folder(layer) if path else None
+    if moved:
+        folder, _, name = path.replace("\\", "/").rpartition("/")
+        if norm_path(folder) == norm_path(moved[0]):
+            return os.path.join(moved[1], name)
+    return path
 
 
 def base_file_path(layer):
@@ -200,18 +248,38 @@ SWITCHED, SKIPPED, ROLLED_BACK, ROLLBACK_FAILED = "switched", "skipped", "rolled
 SwitchResult = namedtuple("SwitchResult", "layer status reason")
 
 
+def apply_filter(layer, subset, old_fields):
+    """Set the filter the layer had before its source was changed.
+    Returns False if it does not work with the new data."""
+    if layer.subsetString() == subset:
+        return True
+    # SQLite takes an unknown "field" for a text, so a GeoPackage would accept the filter
+    for name in set(old_fields) - set(layer.dataProvider().fields().names()):
+        if re.search(r"(?<!\w){}(?!\w)".format(re.escape(name)), subset, re.IGNORECASE):
+            return False
+    return layer.setSubsetString(subset)
+
+
 def switch_source(layer, source, provider):
     """Point `layer` at `source` only if that source opens; if the live switch
-    still fails, put the previous source back. Returns a SwitchResult."""
+    still fails, put the previous source back. The layer keeps the filter it has
+    now, which may differ from the one in `source`. Returns a SwitchResult."""
     ok, reason = probe_source(layer, source, provider)
     if not ok:
         return SwitchResult(layer, SKIPPED, reason)
     old_src, old_prov = layer.source(), layer.providerType()
     overrides = user_overrides(layer)
+    # a broken layer does not know its filter: it gets the one in `source`
+    keep_filter = isinstance(layer, QgsVectorLayer) and layer.isValid()
+    subset = layer.subsetString() if keep_filter else ""
+    old_fields = layer.dataProvider().fields().names() if keep_filter else []
     if set_layer_source(layer, source, provider):
-        apply_overrides(layer, overrides)
-        return SwitchResult(layer, SWITCHED, "")
-    reason = layer.error().summary() or "the layer was invalid after switching"
+        if not keep_filter or apply_filter(layer, subset, old_fields):
+            apply_overrides(layer, overrides)
+            return SwitchResult(layer, SWITCHED, "")
+        reason = "the layer's current filter does not work with this data: {}".format(subset)
+    else:
+        reason = layer.error().summary() or "the layer was invalid after switching"
     if set_layer_source(layer, old_src, old_prov):
         apply_overrides(layer, overrides)
     return SwitchResult(layer, ROLLED_BACK if layer.isValid() else ROLLBACK_FAILED, reason)
@@ -488,6 +556,21 @@ def layers_sharing_base(base_path):
     return result
 
 
+def unsaved_layers(layer):
+    """Layers with unsaved edits that read the same data file as `layer`
+    (itself, its duplicates, other tables of the same GeoPackage)."""
+    path = layer_file_path(layer)
+    if not path:
+        return []
+    target, result = norm_path(path), []
+    for lyr in QgsProject.instance().mapLayers().values():
+        if isinstance(lyr, QgsVectorLayer) and lyr.isEditable() and lyr.isModified():
+            other = layer_file_path(lyr)
+            if other and norm_path(other) == target:
+                result.append(lyr)
+    return result
+
+
 def check_not_editing(layers):
     busy = [l.name() for l in layers
             if isinstance(l, QgsVectorLayer) and l.isEditable()]
@@ -586,7 +669,7 @@ def revert_layers(layers):
         src = lyr.customProperty(PROP_ORIG_SOURCE)
         if not src:
             continue
-        prov = lyr.customProperty(PROP_ORIG_PROVIDER) or lyr.providerType()
+        src, prov = original_source(lyr)
         res = switch_source(lyr, src, prov)
         if res.status != SWITCHED:
             problems.append(res)

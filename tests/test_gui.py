@@ -115,5 +115,29 @@ os.rename(shp + ".aside", shp)
 QTimer.singleShot(300, accept_dialog)
 plg.revert(l1); assert not core.is_restored(l1) and not core.is_restored(l2)
 
+# Unsaved edits in another layer of the same file: warned about, default answer No
+from qgis.core import QgsCoordinateTransformContext, QgsFeature, QgsVectorFileWriter
+gpkg = os.path.join(d, "two.gpkg")
+for name in ("a", "b"):
+    o = QgsVectorFileWriter.SaveVectorOptions(); o.driverName = "GPKG"; o.layerName = name
+    if os.path.exists(gpkg): o.actionOnExistingFile = QgsVectorFileWriter.ActionOnExistingFile.CreateOrOverwriteLayer
+    r = QgsVectorFileWriter.writeAsVectorFormatV3(mem, gpkg, QgsCoordinateTransformContext(), o)
+    assert r[0] == QgsVectorFileWriter.WriterError.NoError, r
+ga = QgsVectorLayer(gpkg + "|layername=a", "ga", "ogr"); gb = QgsVectorLayer(gpkg + "|layername=b", "gb", "ogr"); P.addMapLayers([ga, gb])
+gb.startEditing(); gb.addFeature(QgsFeature(gb.fields())); assert gb.isModified()
+def answer(button):
+    def click():
+        w = QApplication.activeModalWidget()
+        if isinstance(w, QMessageBox):
+            seen["edits"] = w.text(); w.button(button).click()
+    seen.pop("edits", None); QTimer.singleShot(300, click)
+answer(QMessageBox.StandardButton.No); plg.backup(ga)
+print("unsaved edits box:", seen.get("edits"))
+assert "gb" in seen.get("edits", "") and core.list_backups(gpkg) == []
+answer(QMessageBox.StandardButton.Yes); plg.backup(ga); assert len(core.list_backups(gpkg)) == 1
+ga.startEditing(); ga.addFeature(QgsFeature(ga.fields())); gb.rollBack()
+answer(QMessageBox.StandardButton.No); plg.backup(ga); print("unsaved edits box:", seen.get("edits"))
+assert seen["edits"].startswith("'ga' has unsaved edits. They will NOT be in the backup."); ga.rollBack()
+
 plg.unload(); assert iface.custom == []
 print("GUI OK", Qgis.version())
