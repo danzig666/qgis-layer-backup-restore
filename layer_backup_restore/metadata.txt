@@ -4,7 +4,7 @@ qgisMinimumVersion=3.32
 qgisMaximumVersion=4.99
 supportsQt6=True
 description=Back up a file based layer to a timestamped zip, restore any backup from the layer's right-click menu (re-pointing every layer that uses the same data), and revert to the original data in one click.
-version=1.1.0
+version=1.1.1
 author=Abel Koszeghy
 email=t4terv@gmail.com
 
@@ -23,6 +23,7 @@ category=Plugins
 icon=icon.png
 experimental=False
 deprecated=False
-changelog=1.1.0 Restore and revert never leave a layer broken: the target is test-opened first, a failed switch is rolled back, and revert bookkeeping is kept until a revert succeeds. Backups contain only the dataset's own files (same-name files are offered, unticked). GeoPackage/SQLite backups use a consistent snapshot. Backup names include the file extension (roads.shp_<stamp>.zip); older names are still listed. Same-second backups sort by counter.
+changelog=1.1.1 Restore and revert keep a coordinate system set by hand and the "no data" settings of rasters. A GeoPackage locked by another program gives a message after 10 seconds instead of freezing QGIS. Clear message for folders without write access; files dated before 1980 can be backed up; a damaged backup leaves no partial folder.
+    1.1.0 Restore and revert never leave a layer broken: the target is test-opened first, a failed switch is rolled back, and revert bookkeeping is kept until a revert succeeds. Backups contain only the dataset's own files (same-name files are offered, unticked). GeoPackage/SQLite backups use a consistent snapshot. Backup names include the file extension (roads.shp_<stamp>.zip); older names are still listed. Same-second backups sort by counter.
     1.0.1 Right-click entries now also appear when another plugin (e.g. LayerColorPlugin) builds the Layers panel menu itself.
     1.0.0 First release: Qt6/QGIS 4 support, restore from right-click menu, revert to original data.

@@ -10,8 +10,9 @@ import tempfile
 import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from qgis.core import (QgsApplication, QgsCoordinateTransformContext, QgsFeature, QgsGeometry,
-                       QgsPointXY, QgsProject, QgsVectorFileWriter, QgsVectorLayer, Qgis)
+from qgis.core import (QgsApplication, QgsCoordinateReferenceSystem, QgsCoordinateTransformContext,
+                       QgsFeature, QgsGeometry, QgsPointXY, QgsProject, QgsRasterLayer, QgsRasterRange,
+                       QgsVectorFileWriter, QgsVectorLayer, Qgis)
 
 app = QgsApplication([], False)
 app.initQgis()
@@ -252,6 +253,95 @@ core.set_layer_source = real_set
 check(len(probs) == 1 and probs[0].status == core.ROLLED_BACK, "reported as rolled back")
 check(R.isValid() and R.source() == shp and not core.is_restored(R) and R.featureCount() == 2,
       "layer back on its original source, no restore bookkeeping")
+
+# ----------------------------------------------------------------------------
+print("8. a CRS or nodata values set by the user survive restore and revert")
+d = fresh_dir("overrides")
+gj = os.path.join(d, "c.geojson")
+write(gj, "GeoJSON", "c", 2)
+C = add(QgsVectorLayer(gj, "c", "ogr"))
+C.setCrs(QgsCoordinateReferenceSystem("EPSG:23700"))
+zc = core.create_backup(C)
+check(core.restore_layers([C], zc, gj)[2] == [] and C.crs().authid() == "EPSG:23700", "vector CRS kept by restore")
+check(core.revert_layers([C]) == [] and C.crs().authid() == "EPSG:23700", "vector CRS kept by revert")
+asc = os.path.join(d, "dem.asc")
+with open(asc, "w") as f:
+    f.write("ncols 2\nnrows 2\nxllcorner 0\nyllcorner 0\ncellsize 1\nNODATA_value -9\n1 2\n3 -9\n")
+D = add(QgsRasterLayer(asc, "dem", "gdal"))
+D.setCrs(QgsCoordinateReferenceSystem("EPSG:23700"))
+D.dataProvider().setUserNoDataValue(1, [QgsRasterRange(2, 3)])
+D.dataProvider().setUseSourceNoDataValue(1, False)
+
+
+def raster_state():
+    p = D.dataProvider()
+    return D.crs().authid(), [(r.min(), r.max()) for r in p.userNoDataValues(1)], p.useSourceNoDataValue(1)
+
+
+wanted = ("EPSG:23700", [(2.0, 3.0)], False)
+check(raster_state() == wanted, "raster set up")
+zd = core.create_backup(D)
+check(core.restore_layers([D], zd, asc)[2] == [] and raster_state() == wanted, "raster settings kept by restore")
+check(core.revert_layers([D]) == [] and raster_state() == wanted, "raster settings kept by revert")
+
+# ----------------------------------------------------------------------------
+print("9. a GeoPackage locked by another program does not freeze the backup")
+d = fresh_dir("busy")
+gp = os.path.join(d, "busy.gpkg")
+write(gp, "GPKG", "busy", 1)
+Y = add(QgsVectorLayer(gp + "|layername=busy", "busy", "ogr"))
+con = sqlite3.connect(gp, isolation_level=None)
+con.execute("PRAGMA journal_mode=DELETE")
+con.execute("BEGIN EXCLUSIVE")
+core.LOCK_TIMEOUT = 1
+try:
+    core.create_backup(Y)
+    message = ""
+except core.BackupError as e:
+    message = str(e)
+con.execute("ROLLBACK")
+con.close()
+check("locked by another program" in message, "reported: %s" % message)
+check(names(os.listdir(d)) == ["busy.gpkg"], "no partial zip or temp folder left")
+check(os.path.exists(core.create_backup(Y)), "backup works once the lock is released")
+
+# ----------------------------------------------------------------------------
+print("10. file dates before 1980, folder without write access, damaged zip")
+d = fresh_dir("misc")
+gj = os.path.join(d, "m.geojson")
+write(gj, "GeoJSON", "m", 2)
+os.utime(gj, (0, 0))
+M = add(QgsVectorLayer(gj, "m", "ogr"))
+zm = core.create_backup(M)
+check(os.path.exists(zm), "file dated 1970 backed up")
+real_mkdtemp = tempfile.mkdtemp
+
+
+def denied(*args, **kwargs):
+    raise PermissionError(13, "Permission denied")
+
+
+tempfile.mkdtemp = denied
+try:
+    core.create_backup(M)
+    message = ""
+except core.BackupError as e:
+    message = str(e)
+tempfile.mkdtemp = real_mkdtemp
+check("Permission denied" in message, "no write access is reported as a backup error")
+with zipfile.ZipFile(zm) as zf:
+    info = zf.getinfo("m.geojson")
+with open(zm, "r+b") as f:
+    f.seek(info.header_offset + 30 + len(info.filename) + 5)
+    f.write(b"\xff" * 8)
+try:
+    core.restore_layers([M], zm, gj)
+    message = ""
+except core.BackupError as e:
+    message = str(e)
+check("Could not extract" in message, "damaged zip reported")
+check(os.listdir(os.path.join(d, "restored")) == [], "no partly extracted folder left")
+check(M.isValid() and not core.is_restored(M), "layer untouched")
 
 print("ALL SAFETY OK", ROOT)
 app.exitQgis()

@@ -12,6 +12,7 @@ import re
 import shutil
 import sqlite3
 import tempfile
+import time
 import zipfile
 from collections import namedtuple
 from urllib.parse import quote
@@ -33,6 +34,7 @@ except ImportError:  # pragma: no cover
 MANIFEST_NAME = "_layer_backup_restore.json"
 RESTORED_DIR = "restored"
 STAMP_FORMAT = "%Y%m%dT%H%M%S"
+LOCK_TIMEOUT = 10  # seconds to wait for a GeoPackage/SQLite file locked by another program
 
 # Custom layer properties (saved in the project file)
 PROP_ORIG_SOURCE = "layer_backup_restore/original_source"
@@ -132,6 +134,32 @@ def replace_path_in_source(provider, source, old_path, new_path):
     raise BackupError("Could not rewrite the data source:\n{}".format(source))
 
 
+def user_overrides(layer):
+    """Settings of the user that setDataSource() resets to what the file says:
+    (CRS or None if it is the one of the file,
+    [(band, use source nodata, nodata ranges)] of a raster)."""
+    provider = layer.dataProvider()
+    crs = layer.crs()
+    if not crs.isValid() or (provider is not None and provider.crs() == crs):
+        crs = None
+    nodata = []
+    if isinstance(layer, QgsRasterLayer) and provider is not None:
+        nodata = [(band, provider.useSourceNoDataValue(band), provider.userNoDataValues(band))
+                  for band in range(1, provider.bandCount() + 1)]
+    return crs, nodata
+
+
+def apply_overrides(layer, overrides):
+    crs, nodata = overrides
+    if crs is not None:
+        layer.setCrs(crs)
+    provider = layer.dataProvider()
+    for band, use_source, ranges in nodata:
+        if band <= provider.bandCount():
+            provider.setUseSourceNoDataValue(band, use_source)
+            provider.setUserNoDataValue(band, ranges)
+
+
 def set_layer_source(layer, source, provider):
     """Change the data source but keep name, style, labels, joins, tree position."""
     options = QgsDataProvider.ProviderOptions()
@@ -179,10 +207,13 @@ def switch_source(layer, source, provider):
     if not ok:
         return SwitchResult(layer, SKIPPED, reason)
     old_src, old_prov = layer.source(), layer.providerType()
+    overrides = user_overrides(layer)
     if set_layer_source(layer, source, provider):
+        apply_overrides(layer, overrides)
         return SwitchResult(layer, SWITCHED, "")
     reason = layer.error().summary() or "the layer was invalid after switching"
-    set_layer_source(layer, old_src, old_prov)
+    if set_layer_source(layer, old_src, old_prov):
+        apply_overrides(layer, overrides)
     return SwitchResult(layer, ROLLED_BACK if layer.isValid() else ROLLBACK_FAILED, reason)
 
 
@@ -258,6 +289,13 @@ def backup_zip_name(main_path, when=None, counter=None):
 def _sqlite_snapshot(src_path, dst_path):
     """Consistent copy of a SQLite/GeoPackage file, including data that is
     still only in its -wal file. Returns False if it is not SQLite."""
+    deadline = time.monotonic() + LOCK_TIMEOUT
+
+    def check_lock(status, _remaining, _total):
+        # backup() itself would retry forever while the file is locked
+        if status in (5, 6) and time.monotonic() > deadline:  # SQLITE_BUSY, SQLITE_LOCKED
+            raise BackupError("{} is locked by another program. Try again later.".format(src_path))
+
     uri = "file:{}?mode=ro".format(quote(src_path.replace("\\", "/"), safe="/:"))
     for connect in (lambda: sqlite3.connect(uri, uri=True), lambda: sqlite3.connect(src_path)):
         try:
@@ -267,7 +305,7 @@ def _sqlite_snapshot(src_path, dst_path):
         try:
             dst = sqlite3.connect(dst_path)
             try:
-                src.backup(dst)
+                src.backup(dst, progress=check_lock)
             finally:
                 dst.close()
             return True
@@ -299,7 +337,10 @@ def create_backup(layer, extra_files=()):
     main_name = os.path.basename(main_path)
     # temp folder next to the zip: a big GeoPackage snapshot then needs no
     # space on the system drive and is not copied across drives
-    tmpdir = tempfile.mkdtemp(prefix=".lbr_tmp_", dir=os.path.dirname(zip_path))
+    try:
+        tmpdir = tempfile.mkdtemp(prefix=".lbr_tmp_", dir=os.path.dirname(zip_path))
+    except OSError as e:
+        raise BackupError("Could not create {}:\n{}".format(zip_path, e))
     try:
         sources = {os.path.basename(f): f for f in files}
         if os.path.splitext(main_name)[1].lower() in SQLITE_EXTS:
@@ -323,7 +364,9 @@ def create_backup(layer, extra_files=()):
             "extra_files": sorted(os.path.basename(f) for f in extra_files),
         }
         try:
-            with zipfile.ZipFile(zip_path, mode="w", compression=ZIP_COMPRESSION) as zf:
+            # strict_timestamps=False: file dates before 1980 are stored as 1980
+            with zipfile.ZipFile(zip_path, mode="w", compression=ZIP_COMPRESSION,
+                                 strict_timestamps=False) as zf:
                 for arcname in sorted(sources):
                     zf.write(sources[arcname], arcname)
                 zf.writestr(MANIFEST_NAME, json.dumps(manifest, indent=2, ensure_ascii=False))
@@ -492,6 +535,8 @@ def extract_backup(zip_path, base_path):
     except BackupError:
         raise
     except Exception as e:
+        if not isinstance(e, FileExistsError):  # then it is not our folder
+            shutil.rmtree(final, ignore_errors=True)  # incomplete
         raise BackupError("Could not extract {}:\n{}".format(zip_path, e))
     return os.path.join(final, os.path.basename(main_in_zip)), stamp
 
